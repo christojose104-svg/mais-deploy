@@ -4,6 +4,7 @@ import shutil
 import sqlite3
 import hmac
 import tempfile
+import traceback
 from urllib.parse import quote
 from datetime import datetime, date, timedelta
 from functools import wraps
@@ -18,17 +19,20 @@ def _env_flag(name: str, default: bool = False) -> bool:
         return default
     return raw.strip().lower() in {"1", "true", "yes", "on"}
 
-IS_VERCEL = _env_flag("VERCEL", False)
+IS_VERCEL = (
+    _env_flag("VERCEL", False)
+    or bool(os.environ.get("VERCEL_ENV"))
+    or bool(os.environ.get("AWS_LAMBDA_FUNCTION_NAME"))
+)
 BASE_DIR = Path(__file__).resolve().parent
 BUNDLED_DATABASE_DIR = BASE_DIR / "database"
 _env_db_dir = os.environ.get("EXAMORA_DATABASE_DIR", "").strip()
 if _env_db_dir:
     DATABASE_DIR = Path(_env_db_dir)
-elif IS_VERCEL:
+elif IS_VERCEL or not BUNDLED_DATABASE_DIR.exists() or not os.access(BUNDLED_DATABASE_DIR, os.W_OK):
     DATABASE_DIR = Path(tempfile.gettempdir()) / "examora_database"
 else:
     DATABASE_DIR = BUNDLED_DATABASE_DIR
-DATABASE_DIR.mkdir(parents=True, exist_ok=True)
 DATABASE = DATABASE_DIR / "students.db"
 ADMIN_DATABASE = DATABASE_DIR / "admin.db"
 STUDENT_DATABASE = DATABASE
@@ -45,12 +49,28 @@ def _ensure_database_files():
     for filename in _DB_FILES:
         target = DATABASE_DIR / filename
         source = BUNDLED_DATABASE_DIR / filename
-        if target.exists() or not source.exists():
+        if target.exists():
+            if not os.access(target, os.W_OK):
+                os.chmod(target, 0o600)
             continue
+        if not source.exists():
+            base_contents = sorted(p.name for p in BASE_DIR.iterdir()) if BASE_DIR.exists() else []
+            db_contents = (
+                sorted(p.name for p in BUNDLED_DATABASE_DIR.iterdir())
+                if BUNDLED_DATABASE_DIR.exists()
+                else []
+            )
+            raise FileNotFoundError(
+                f"Bundled database missing: {source}. "
+                f"BASE_DIR={BASE_DIR} ({base_contents}), "
+                f"BUNDLED_DATABASE_DIR={BUNDLED_DATABASE_DIR} ({db_contents})"
+            )
         fd, tmp_name = tempfile.mkstemp(prefix=f".{filename}.", dir=DATABASE_DIR)
         os.close(fd)
         try:
-            shutil.copy2(source, tmp_name)
+            # Use copyfile (not copy2) so read-only bundle permissions are never copied to /tmp.
+            shutil.copyfile(source, tmp_name)
+            os.chmod(tmp_name, 0o600)
             os.replace(tmp_name, target)
         except Exception:
             if os.path.exists(tmp_name):
@@ -72,6 +92,21 @@ app.config.update(
     SESSION_COOKIE_SAMESITE="Lax",
     SESSION_COOKIE_SECURE=_env_flag("EXAMORA_SESSION_COOKIE_SECURE", IS_VERCEL),
 )
+
+@app.before_request
+def _init_db_on_first_request():
+    if _db_ready or request.path.startswith("/static/"):
+        return None
+    try:
+        ensure_database_ready()
+    except Exception:
+        print(
+            f"[EXAMORA] Database initialization failed. "
+            f"IS_VERCEL={IS_VERCEL} BASE_DIR={BASE_DIR} DATABASE_DIR={DATABASE_DIR}",
+            flush=True,
+        )
+        traceback.print_exc()
+        raise
 
 def grade_for_score(score):
     if score >= 90:
