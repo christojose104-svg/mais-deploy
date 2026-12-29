@@ -1,0 +1,17 @@
+# Python / local environment
+venv/
+.venv/
+__pycache__/
+*.pyc
+.env
+.env.*
+!.env.example
+instance/
+.vercel/
+
+# Never commit plaintext credentials
+credential.txt
+
+# Keep database/*.db committed in this internal-eval deploy clone so data is preserved.
+database/*.db-shm
+database/*.db-wal

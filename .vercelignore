@@ -1,0 +1,12 @@
+venv/
+.venv/
+__pycache__/
+*.pyc
+.env
+.env.*
+credential.txt
+.git/
+.vscode/
+.idea/
+database/*.db-shm
+database/*.db-wal
